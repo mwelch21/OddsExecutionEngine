@@ -57,14 +57,8 @@ up-image:
 status:
     @./scripts/dev-status.sh
 
-# Seeding is additive and no-ops when quotes already exist, so this is as safe
-# as `up`. It is a separate recipe because it is the deliberate first-run path,
-# not because it is destructive.
-
-# Cold start: refresh, then seed the demo fixtures.
+# Cold start: build, start and migrate. Use `just seed` for demo fixtures.
 fresh: refresh
-    {{dc}} exec -T api uv run odds-db-seed-demo
-    @echo "seeded"
 
 # Refreshes first, so it is the one command to run after a branch switch.
 # Blocks until you stop it.
@@ -101,6 +95,7 @@ shell:
 migrate:
     docker compose exec -T api {{alembic}} upgrade head
 
+# Optional demo fixtures. No-ops when quotes already exist.
 seed:
     docker compose exec -T api uv run odds-db-seed-demo
 

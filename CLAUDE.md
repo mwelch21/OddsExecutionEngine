@@ -59,7 +59,6 @@ uv run mypy backend
 # Full local stack
 docker compose up --build -d
 docker compose exec -T api uv run alembic -c backend/db/alembic.ini upgrade head
-docker compose exec -T api uv run odds-db-seed-demo
 docker compose exec -T api uv run pytest
 
 # End-to-end verification
