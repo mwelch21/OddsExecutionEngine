@@ -34,6 +34,7 @@ services:
       VAPID_PUBLIC_KEY: ${VAPID_PUBLIC_KEY:-}
     ports:
       - "${APP_PORT:-8000}:8000"
+    restart: unless-stopped
   # The Auto-Refresh worker (ADR-016): the API's image with a different command, and
   # the only process that refreshes on its own. It does nothing until the operator
   # turns the switch on, and spends nothing while no watch needs a refresh. Same
@@ -94,6 +95,7 @@ services:
     volumes:
       - .:/app
       - frontend_node_modules:/app/frontend/node_modules
+    restart: unless-stopped
   postgres:
     image: postgres:16
     environment:
@@ -111,6 +113,7 @@ services:
       interval: 5s
       timeout: 5s
       retries: 10
+    restart: unless-stopped
 
 volumes:
   postgres_data:
