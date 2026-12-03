@@ -79,6 +79,10 @@ market_quotes_latest_table = Table(
     # Pulled pre-game or while the event was live (#38). Not a clock: both times
     # above keep their meaning across kickoff.
     Column("phase", String(length=16), nullable=False, server_default="pre_game"),
+    # The observation time of the provider answer that wrote this row, equal to
+    # what that answer wrote to `events.status_observed_at` (#139). A live row
+    # whose stamp is older than its event's is one the newest answer dropped.
+    Column("observed_at", DateTime(timezone=True), nullable=True),
     CheckConstraint("phase IN ('pre_game', 'live')", name="ck_market_quotes_latest_phase"),
 )
 
@@ -92,6 +96,7 @@ market_quotes_history_table = Table(
     Column("ingested_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
     Column("quoted_at", DateTime(timezone=True), nullable=True),
     Column("phase", String(length=16), nullable=False, server_default="pre_game"),
+    Column("observed_at", DateTime(timezone=True), nullable=True),
     CheckConstraint("phase IN ('pre_game', 'live')", name="ck_market_quotes_history_phase"),
 )
 

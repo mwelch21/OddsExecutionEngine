@@ -1,4 +1,5 @@
 import logging
+from datetime import UTC, datetime
 from time import perf_counter
 
 from backend.app.application.ports import (
@@ -11,6 +12,7 @@ from backend.app.domain.events import (
     build_order_intent_submitted_event,
 )
 from backend.app.domain.models import ExecutionRecommendation, OrderIntent
+from backend.app.engines.event_status_engine import EventStatusEngine
 from backend.app.engines.quote_matching_engine import QuoteMatchingEngine
 from backend.app.engines.recommendation_engine import RecommendationEngine
 
@@ -25,12 +27,14 @@ class RecommendationService:
         quote_matching_engine: QuoteMatchingEngine,
         recommendation_engine: RecommendationEngine,
         book_filter_resolver: BookFilterResolver,
+        event_status_engine: EventStatusEngine | None = None,
     ) -> None:
         self._unit_of_work_factory = unit_of_work_factory
         self._workflow_event_publisher = workflow_event_publisher
         self._quote_matching_engine = quote_matching_engine
         self._recommendation_engine = recommendation_engine
         self._book_filter_resolver = book_filter_resolver
+        self._event_status_engine = event_status_engine or EventStatusEngine()
 
     def recommend(self, intent: OrderIntent) -> ExecutionRecommendation:
         started_at = perf_counter()
@@ -59,7 +63,14 @@ class RecommendationService:
                         intent=intent,
                     )
                 )
-                quotes = unit_of_work.list_quotes(intent.event_id)
+                # Same lines a watch may fill on (#139): nothing on an ended
+                # event, and on a live one only the live lines its newest
+                # observed answer still offered.
+                quotes = self._event_status_engine.fillable_quotes(
+                    unit_of_work.get_event_lifecycle(intent.event_id),
+                    unit_of_work.list_quotes(intent.event_id),
+                    datetime.now(UTC),
+                ).quotes
                 matched_quotes = self._quote_matching_engine.match_quotes(
                     intent, quotes, book_filter
                 )

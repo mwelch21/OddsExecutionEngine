@@ -88,6 +88,10 @@ class EventLifecycle(DomainModel):
 
     status: EventStatus
     starts_at: datetime | None = None
+    # When the provider answer behind `status` arrived. Every latest row that
+    # answer wrote carries the same stamp, so a live row with an older or no
+    # stamp is one the newest answer did not repeat (#139). None: never observed.
+    observed_at: datetime | None = None
 
 
 class OrderIntent(DomainModel):
@@ -119,6 +123,9 @@ class Quote(DomainModel):
     # Stamped at ingest from the event's observed status; None on a quote fresh
     # from a provider. Storage treats None as pre_game.
     phase: LinePhase | None = None
+    # The observation time of the provider answer that wrote this row (#139).
+    # None on a quote fresh from a provider, or a row stored before stamps.
+    observed_at: datetime | None = None
 
     @property
     def line_age_known(self) -> bool:

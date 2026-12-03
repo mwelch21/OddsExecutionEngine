@@ -65,6 +65,9 @@ class RecordingRecommendationUnitOfWork:
         self.created_order_intent_ids.append(order_intent_id)
         return order_intent_id
 
+    def get_event_lifecycle(self, event_external_id: str) -> None:
+        return None
+
     def list_quotes(self, event_id: str) -> list[Quote]:
         return list(self._quotes)
 

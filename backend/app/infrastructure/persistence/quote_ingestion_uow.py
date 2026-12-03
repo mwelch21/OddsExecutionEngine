@@ -99,6 +99,8 @@ class SqlAlchemyQuoteIngestionUnitOfWork(QuoteIngestionUnitOfWork):
         write_latest = observation is None or self._write_observation(
             event_row_id, observation
         )
+        # Every row this answer writes carries its stamp (#139).
+        observed_at = observation.observed_at if observation is not None else None
         persisted_quotes: list[PersistedQuote] = []
         created_market_count = 0
         latest_count = 0
@@ -124,6 +126,7 @@ class SqlAlchemyQuoteIngestionUnitOfWork(QuoteIngestionUnitOfWork):
                         ingested_at=ingested_at,
                         quoted_at=quote.quoted_at,
                         phase=phase.value,
+                        observed_at=observed_at,
                     )
                 )
                 latest_count += 1
@@ -136,12 +139,17 @@ class SqlAlchemyQuoteIngestionUnitOfWork(QuoteIngestionUnitOfWork):
                     ingested_at=ingested_at,
                     quoted_at=quote.quoted_at,
                     phase=phase.value,
+                    observed_at=observed_at,
                 )
             )
             persisted_quotes.append(
                 PersistedQuote(
                     quote=quote.model_copy(
-                        update={"ingested_at": ingested_at, "phase": phase}
+                        update={
+                            "ingested_at": ingested_at,
+                            "phase": phase,
+                            "observed_at": observed_at,
+                        }
                     ),
                     market_id=market_id,
                     market_created=market_created,
@@ -224,12 +232,17 @@ class SqlAlchemyQuoteIngestionUnitOfWork(QuoteIngestionUnitOfWork):
             return {}
         rows = self._require_session().execute(
             select(
-                events_table.c.external_id, events_table.c.status, events_table.c.starts_at
+                events_table.c.external_id,
+                events_table.c.status,
+                events_table.c.starts_at,
+                events_table.c.status_observed_at,
             ).where(events_table.c.external_id.in_(event_ids))
         )
         return {
             str(row.external_id): EventLifecycle(
-                status=EventStatus(row.status), starts_at=_as_utc(row.starts_at)
+                status=EventStatus(row.status),
+                starts_at=_as_utc(row.starts_at),
+                observed_at=_as_utc(row.status_observed_at),
             )
             for row in rows
         }

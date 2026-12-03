@@ -495,3 +495,79 @@ def test_postgres_watch_window_migration_backfills_pre_game_and_ttl() -> None:
         pytest.skip("Postgres integration environment is not configured.")
 
     _assert_watch_window_migration(database_url, _reset_postgres(database_url))
+
+
+def _assert_quote_observed_at_migration(
+    database_url: str, session_factory: DatabaseSessionFactory
+) -> None:
+    config = _build_alembic_config(database_url)
+    command.upgrade(config, "20261127_0022")
+    observed = datetime(2026, 11, 20, 21, 0, tzinfo=UTC)
+    with session_factory.create_session() as session:
+        _seed_market_and_watch(session, observed - timedelta(days=1), watch_window="live")
+        session.execute(
+            text("UPDATE events SET status = 'live', status_observed_at = :at"),
+            {"at": observed},
+        )
+        for table in ("market_quotes_latest", "market_quotes_history"):
+            for sportsbook, pulled_at in (
+                # Written by an older answer the newest one did not repeat.
+                ("DraftKings", observed - timedelta(hours=11)),
+                # Written by the newest answer.
+                ("FanDuel", observed + timedelta(seconds=1)),
+            ):
+                id_column = "id, " if table == "market_quotes_history" else ""
+                id_value = f"'{table}-{sportsbook}', " if id_column else ""
+                session.execute(
+                    text(
+                        f"INSERT INTO {table} ({id_column}market_id, sportsbook, price,"  # noqa: S608
+                        f" ingested_at, phase) VALUES ({id_value}'market-1', :book, 120,"
+                        " :at, 'live')"
+                    ),
+                    {"book": sportsbook, "at": pulled_at},
+                )
+        session.commit()
+
+    command.upgrade(config, "20261203_0023")
+
+    with session_factory.create_session() as session:
+        latest = {
+            str(row[0]): row[1]
+            for row in session.execute(
+                select(
+                    market_quotes_latest_table.c.sportsbook,
+                    market_quotes_latest_table.c.observed_at,
+                )
+            ).all()
+        }
+        assert latest["DraftKings"] is None
+        stamp = latest["FanDuel"]
+        assert stamp is not None
+        assert (stamp if stamp.tzinfo else stamp.replace(tzinfo=UTC)) == observed
+        # History is never filled on, so it is not backfilled.
+        history = session.execute(
+            text("SELECT observed_at FROM market_quotes_history")
+        ).scalars().all()
+        assert history == [None, None]
+
+    command.downgrade(config, "20261127_0022")
+    for table in ("market_quotes_latest", "market_quotes_history"):
+        columns = {c["name"] for c in inspect(session_factory.engine).get_columns(table)}
+        assert "observed_at" not in columns, table
+    command.upgrade(config, "head")
+
+
+def test_quote_observed_at_migration_stamps_only_rows_the_newest_answer_wrote(
+    sqlite_database_url: str,
+) -> None:
+    _assert_quote_observed_at_migration(
+        sqlite_database_url, DatabaseSessionFactory(sqlite_database_url)
+    )
+
+
+def test_postgres_quote_observed_at_migration_stamps_only_rows_the_newest_answer_wrote() -> None:
+    database_url = os.environ.get("STAGE2_TEST_DATABASE_URL")
+    if not database_url:
+        pytest.skip("Postgres integration environment is not configured.")
+
+    _assert_quote_observed_at_migration(database_url, _reset_postgres(database_url))

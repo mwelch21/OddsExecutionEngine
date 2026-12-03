@@ -6,9 +6,17 @@ from sqlalchemy.orm import Session
 
 from backend.app.application.ports import RecommendationUnitOfWork
 from backend.app.domain.events import WorkflowEvent
-from backend.app.domain.models import ExecutionRecommendation, OrderIntent, Quote
+from backend.app.domain.models import (
+    EventLifecycle,
+    ExecutionRecommendation,
+    OrderIntent,
+    Quote,
+)
 from backend.app.infrastructure.persistence.database import DatabaseSessionFactory
-from backend.app.infrastructure.persistence.quote_reads import list_latest_quotes
+from backend.app.infrastructure.persistence.quote_reads import (
+    list_latest_quotes,
+    read_event_lifecycle,
+)
 from backend.app.infrastructure.persistence.schema import (
     execution_recommendations_table,
     order_intents_table,
@@ -74,6 +82,9 @@ class SqlAlchemyRecommendationUnitOfWork(RecommendationUnitOfWork):
             )
         )
         return order_intent_id
+
+    def get_event_lifecycle(self, event_external_id: str) -> EventLifecycle | None:
+        return read_event_lifecycle(self._require_session(), event_external_id)
 
     def list_quotes(self, event_id: str) -> list[Quote]:
         return list_latest_quotes(self._require_session(), event_id)

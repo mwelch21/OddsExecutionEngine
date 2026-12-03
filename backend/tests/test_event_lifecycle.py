@@ -14,6 +14,7 @@ from sqlalchemy import select, update
 
 from backend.app.application.book_filter_service import AllBooksResolver
 from backend.app.application.quote_ingestion_service import QuoteIngestionService
+from backend.app.application.recommendation_service import RecommendationService
 from backend.app.application.watch_intent_service import WatchIntentService
 from backend.app.domain.models import (
     EventFilter,
@@ -23,6 +24,7 @@ from backend.app.domain.models import (
     EventStatus,
     LinePhase,
     MarketType,
+    OrderIntent,
     ProviderFetchReport,
     Quote,
     SupportedSport,
@@ -30,6 +32,7 @@ from backend.app.domain.models import (
 from backend.app.engines.normalization_engine import NormalizationEngine
 from backend.app.engines.opportunity_validity_engine import OpportunityValidityEngine
 from backend.app.engines.price_comparison_engine import PriceComparisonService
+from backend.app.engines.quote_matching_engine import QuoteMatchingEngine
 from backend.app.engines.recommendation_engine import RecommendationEngine
 from backend.app.engines.watch_evaluation_engine import WatchEvaluationEngine
 from backend.app.infrastructure.persistence.database import DatabaseSessionFactory
@@ -38,6 +41,9 @@ from backend.app.infrastructure.persistence.event_read_uow import (
 )
 from backend.app.infrastructure.persistence.quote_ingestion_uow import (
     SqlAlchemyQuoteIngestionUnitOfWork,
+)
+from backend.app.infrastructure.persistence.recommendation_uow import (
+    SqlAlchemyRecommendationUnitOfWork,
 )
 from backend.app.infrastructure.persistence.schema import (
     events_table,
@@ -147,6 +153,19 @@ class Harness:
             watch_intent_service=self.watches,
             clock=lambda: self.now,
         )
+        self.recommendations = RecommendationService(
+            unit_of_work_factory=lambda: SqlAlchemyRecommendationUnitOfWork(session_factory),
+            workflow_event_publisher=InMemoryWorkflowEventPublisher(),
+            quote_matching_engine=QuoteMatchingEngine(),
+            recommendation_engine=recommendation,
+            book_filter_resolver=AllBooksResolver(),
+        )
+
+    def pull(self) -> None:
+        """A sport-wide pull whose answer arrives one second after the last one."""
+        self._pulls = getattr(self, "_pulls", 0) + 1
+        self.provider.answered_at = NOW + timedelta(seconds=self._pulls)
+        self.ingestion.refresh_sport(SPORT_KEY)
 
     def status(self, event_id: str) -> EventStatus:
         with self.session_factory.create_session() as session:
@@ -499,4 +518,186 @@ def test_a_postponed_event_does_not_fill_on_a_live_line_left_from_before(
     created = harness.watches.create_watch_intent(
         event_id=event_id, market_type=MarketType.MONEYLINE, selection="knicks", target_price=140
     )
+    assert created.opportunity is None
+
+
+def test_a_live_watch_never_fills_on_a_live_line_the_newest_pull_did_not_repeat(
+    harness: Harness,
+) -> None:
+    event_id = "suspended-book"
+    started = NOW - timedelta(minutes=30)
+    # Live: DraftKings at +150, FanDuel at +120.
+    harness.provider.offer(
+        event_id,
+        started,
+        [
+            _quote(event_id, "DraftKings", 150, MOVED_LIVE),
+            _quote(event_id, "FanDuel", 120, MOVED_LIVE),
+        ],
+    )
+    harness.pull()
+    # DraftKings suspends. Its +150 row stays in latest, still marked live.
+    harness.provider.offer(event_id, started, [_quote(event_id, "FanDuel", 120, MOVED_LIVE)])
+    harness.pull()
+    assert harness.board_quotes(event_id)["DraftKings"].price == 150
+    assert harness.board_phases(event_id)["DraftKings"] is LinePhase.LIVE
+
+    # Create path: only the superseded +150 meets +140.
+    created = harness.watches.create_watch_intent(
+        event_id=event_id, market_type=MarketType.MONEYLINE, selection="knicks", target_price=140
+    )
+    assert created.opportunity is None
+
+    # Post-refresh path: FanDuel moves but stays short of +140.
+    harness.provider.offer(event_id, started, [_quote(event_id, "FanDuel", 125, MOVED_LIVE)])
+    harness.pull()
+    assert harness.watches.list_opportunities(event_id) == []
+
+    # FanDuel reaches +145: it fills, and DraftKings is not listed beside it.
+    harness.provider.offer(event_id, started, [_quote(event_id, "FanDuel", 145, MOVED_LIVE)])
+    harness.pull()
+    [opportunity] = harness.watches.list_opportunities(event_id)
+    assert [(q.sportsbook, q.price) for q in opportunity.opportunity.matching_quotes] == [
+        ("FanDuel", 145)
+    ]
+
+
+def _knicks_at(event_id: str, target_price: int) -> OrderIntent:
+    return OrderIntent(
+        event_id=event_id,
+        market_type=MarketType.MONEYLINE,
+        selection="knicks",
+        target_price=target_price,
+    )
+
+
+def test_a_live_recommendation_ignores_pre_game_and_superseded_live_lines(
+    harness: Harness,
+) -> None:
+    event_id = "live-recommendation"
+    # Pre-game: BetUS at +200.
+    harness.provider.offer(
+        event_id,
+        NOW + timedelta(hours=1),
+        [_quote(event_id, "BetUS", 200, MOVED_PRE_GAME)],
+    )
+    harness.pull()
+    # Kickoff: DraftKings +150 and FanDuel +120 live. BetUS leaves its pre-game row.
+    started = NOW - timedelta(minutes=30)
+    harness.provider.offer(
+        event_id,
+        started,
+        [
+            _quote(event_id, "DraftKings", 150, MOVED_LIVE),
+            _quote(event_id, "FanDuel", 120, MOVED_LIVE),
+        ],
+    )
+    harness.pull()
+    # DraftKings suspends.
+    harness.provider.offer(event_id, started, [_quote(event_id, "FanDuel", 120, MOVED_LIVE)])
+    harness.pull()
+
+    recommendation = harness.recommendations.recommend(_knicks_at(event_id, 140))
+
+    assert recommendation.fillable is False
+    assert [q.sportsbook for q in recommendation.ranked_quotes] == ["FanDuel"]
+    assert recommendation.nearest_miss is not None
+    assert recommendation.nearest_miss.sportsbook == "FanDuel"
+
+
+def test_a_recommendation_on_an_ended_event_is_never_fillable(harness: Harness) -> None:
+    event_id = "ended-recommendation"
+    harness.provider.offer(
+        event_id, NOW - timedelta(hours=3), [_quote(event_id, "FanDuel", 180, MOVED_LIVE)]
+    )
+    harness.pull()
+    harness.provider.withdraw(event_id)
+    harness.pull()
+    assert harness.status(event_id) is EventStatus.ENDED
+
+    recommendation = harness.recommendations.recommend(_knicks_at(event_id, 140))
+
+    assert recommendation.fillable is False
+    assert recommendation.best_quote is None
+    assert recommendation.ranked_quotes == []
+
+
+def test_an_upcoming_recommendation_still_fills_on_its_pre_game_lines(
+    harness: Harness,
+) -> None:
+    event_id = "upcoming-recommendation"
+    harness.provider.offer(
+        event_id,
+        NOW + timedelta(hours=2),
+        [
+            _quote(event_id, "DraftKings", 150, MOVED_PRE_GAME),
+            _quote(event_id, "FanDuel", 120, MOVED_PRE_GAME),
+        ],
+    )
+    harness.pull()
+    # FanDuel drops out before kickoff; pre-game rows are not judged by the newest pull.
+    harness.provider.offer(
+        event_id, NOW + timedelta(hours=2), [_quote(event_id, "DraftKings", 150, MOVED_PRE_GAME)]
+    )
+    harness.pull()
+
+    recommendation = harness.recommendations.recommend(_knicks_at(event_id, 140))
+
+    assert recommendation.fillable is True
+    assert recommendation.best_quote is not None
+    assert recommendation.best_quote.sportsbook == "DraftKings"
+    assert [q.sportsbook for q in recommendation.ranked_quotes] == ["DraftKings", "FanDuel"]
+
+
+def test_live_lines_fill_when_the_ingestion_clock_runs_ahead_of_the_wall_clock(
+    harness: Harness,
+) -> None:
+    # A provider that reports no answer time falls back to the ingestion clock.
+    # With that clock an hour ahead, every answer is stamped in the future; the
+    # rule compares stamps with stamps, so the fresh live line still fills.
+    event_id = "clock-ahead"
+    harness.now = NOW + timedelta(hours=1)
+    harness.provider.answered_at = None
+    harness.provider.offer(
+        event_id, NOW - timedelta(minutes=30), [_quote(event_id, "FanDuel", 150, MOVED_LIVE)]
+    )
+    harness.ingestion.refresh_sport(SPORT_KEY)
+    assert harness.status(event_id) is EventStatus.LIVE
+
+    created = harness.watches.create_watch_intent(
+        event_id=event_id, market_type=MarketType.MONEYLINE, selection="knicks", target_price=140
+    )
+
+    assert created.opportunity is not None
+    assert created.opportunity.best_sportsbook == "FanDuel"
+
+
+def test_an_answer_written_after_a_newer_one_arrived_still_counts_as_superseded(
+    harness: Harness,
+) -> None:
+    # Answer A arrives first but is written after answer B arrived. A's rows are
+    # written later than B's arrival, yet they carry A's stamp, so a book that
+    # only A offered cannot fill once B is in.
+    event_id = "late-writer"
+    started = NOW - timedelta(minutes=30)
+    harness.provider.offer(
+        event_id,
+        started,
+        [
+            _quote(event_id, "DraftKings", 150, MOVED_LIVE),
+            _quote(event_id, "FanDuel", 120, MOVED_LIVE),
+        ],
+    )
+    harness.provider.answered_at = datetime.now(UTC) - timedelta(seconds=10)
+    harness.ingestion.refresh_sport(SPORT_KEY)
+    harness.provider.offer(event_id, started, [_quote(event_id, "FanDuel", 120, MOVED_LIVE)])
+    # B arrived before A's rows were written, so A's ingest time is not older than B.
+    harness.provider.answered_at = datetime.now(UTC) - timedelta(seconds=5)
+    harness.ingestion.refresh_sport(SPORT_KEY)
+    assert harness.board_quotes(event_id)["DraftKings"].ingested_at is not None
+
+    created = harness.watches.create_watch_intent(
+        event_id=event_id, market_type=MarketType.MONEYLINE, selection="knicks", target_price=140
+    )
+
     assert created.opportunity is None
