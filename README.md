@@ -45,7 +45,7 @@ To run OddsCafe in containers, the host needs Git to clone the repo and a runnin
 
 ## Getting Started
 
-Clone the repository and run these commands from its root. Compose defaults support fixture data without credentials or a local `.env` file.
+Clone the repository and run these commands from its root. Compose starts with an empty database on first run and uses the in-memory provider by default. To browse and refresh live sports, configure The Odds API before starting the stack.
 
 ```bash
 git clone https://github.com/mwelch21/OddsExecutionEngine.git
@@ -53,7 +53,6 @@ cd OddsExecutionEngine
 
 docker compose up --build -d --wait postgres api
 docker compose exec -T api uv run odds-db-upgrade
-docker compose exec -T api uv run odds-db-seed-demo
 docker compose up --build -d auto-refresh frontend
 ```
 
@@ -63,7 +62,19 @@ Open the [frontend](http://localhost:5173), [API health check](http://localhost:
 
 For custom ports or provider settings, create a root `.env` from `.env.example` on first setup. Containers reach the database at `postgres:5432`. Native backend commands use `POSTGRES_HOST=localhost` and `POSTGRES_PORT` equal to the published `POSTGRES_HOST_PORT` (default `5433`).
 
-For live quotes, set `QUOTE_PROVIDER=odds_api` and supply `ODDS_API_KEY`. For browser notifications, configure VAPID and then start the notifier with `docker compose up --build -d notifier`. See the [Web Push runbook](docs/runbooks/web-push.md).
+For live quotes, set `QUOTE_PROVIDER=odds_api` and `ODDS_API_KEY` in the root `.env`. If the stack is already running, apply the settings with `docker compose up -d api auto-refresh`.
+
+`GET /api/v1/sports` lists the configured provider's supported leagues even when the database is empty. In live mode, the list comes from the app's Odds API catalog and may include leagues that are out of season. Listing sports uses no credits. In the frontend, choose a sport in the refresh control to pull its current odds. You can also refresh a sport through the API. For example, the following request pulls NBA odds and can spend provider credits.
+
+```bash
+curl -X POST http://localhost:8000/api/v1/ingestion/quotes/refresh-sport \
+  -H 'Content-Type: application/json' \
+  -d '{"sport":"basketball_nba"}'
+```
+
+To load the historical demo fixture for offline testing, run `just seed` or `docker compose exec -T api uv run odds-db-seed-demo` after migrating.
+
+For browser notifications, configure VAPID and then start the notifier with `docker compose up --build -d notifier`. See the [Web Push runbook](docs/runbooks/web-push.md).
 
 ### Optional Ubuntu workstation bootstrap
 
@@ -76,7 +87,6 @@ Rerun bootstrap after dependency changes. It preserves existing `.env` settings.
 For backend reload and native Vite, install `just`, Node.js and npm on the host. These recipes also start the notifier, which needs Web Push configuration for delivery.
 
 ```bash
-just fresh   # first run only: refresh + seed the demo fixtures
 just dev     # every session, and after every pull or branch switch
 ```
 
@@ -245,8 +255,7 @@ frontend/
 ```bash
 docker compose down -v        # removes the volume (all data lost)
 docker compose up -d
-uv run odds-db-upgrade
-uv run odds-db-seed-demo
+docker compose exec -T api uv run odds-db-upgrade
 ```
 
 ## Configuration Reference

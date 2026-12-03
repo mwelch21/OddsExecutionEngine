@@ -151,5 +151,5 @@ Worktree ready: ${TARGET}
 
 Next:
   cd ${TARGET}
-  just fresh          # build, migrate, seed
+  just fresh          # build, start, migrate
 SUMMARY

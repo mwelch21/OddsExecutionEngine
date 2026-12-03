@@ -63,7 +63,7 @@ so nothing about the single-stack workflow changed.
 
 Each worktree is a separate Compose project, so each gets its own volume. There
 is no shared database to coordinate — but it does mean every worktree migrates
-and seeds independently. `just fresh` does both.
+independently. Run `just seed` if that worktree needs demo fixtures.
 
 ## Scripts target their own stack
 
