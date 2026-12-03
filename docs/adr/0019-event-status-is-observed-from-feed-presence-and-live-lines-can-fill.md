@@ -29,6 +29,7 @@ This ADR reverses the "started events can never fill" rule.
 - **What a watch may fill on.** One pure rule, `EventStatusEngine.fillable_quotes`:
   - `ended`: nothing. Evaluation logs `watch_evaluation.skipped` with `reason=event_ended`.
   - `live`: live lines only. A pre-game row that a book left behind at kickoff is a price nobody can take.
+    - Amended (#139): only the live lines the newest observed answer wrote. Each quote row carries `observed_at`, the stamp of the answer that wrote it, and a live row counts only when that stamp is at or after `events.status_observed_at`. A live row a book stopped offering stays in latest and is just as untakeable. The recommendation path uses the same rule. Comparing `ingested_at` instead was rejected: it mixes the storage clock with the answer's time, and a late write of an older answer would pass.
   - `upcoming` but past its start: nothing (`reason=event_status_unobserved`). Nothing has observed it since kickoff, so its pre-game lines may be gone. Its watches stay listed: the next refresh may find it live.
   - `upcoming`: pre-game lines only. A live row left from before a postponement is not a price for the rescheduled game.
 - **Browse filter.** `GET /api/v1/events` takes `status` = `upcoming` | `live` | `all` (`all` is upcoming plus live; the default). Ended events are never listed. `include_started` stays as a deprecated alias (`true` reads as `all`, `false` as `upcoming`), so v1 stays additive (ADR-018). An explicit `status` wins over the alias.

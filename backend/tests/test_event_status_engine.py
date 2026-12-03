@@ -120,6 +120,66 @@ def test_a_live_event_fills_only_on_live_lines() -> None:
     assert gate.skipped_reason is None
 
 
+def _live_row(sportsbook: str, stamp: datetime | None) -> Quote:
+    """A live row stamped with the observation time of the answer that wrote it."""
+    return _quote(sportsbook, LinePhase.LIVE).model_copy(update={"observed_at": stamp})
+
+
+def _live_at(observed: datetime | None) -> EventLifecycle:
+    return _at(EventStatus.LIVE).model_copy(update={"observed_at": observed})
+
+
+def test_a_live_event_drops_a_live_line_its_newest_answer_did_not_repeat() -> None:
+    # FanDuel came back in the newest answer; DraftKings did not, so its live row
+    # is the price it offered before it stopped (#139).
+    observed = NOW - timedelta(minutes=1)
+    fresh = _live_row("FanDuel", observed)
+    superseded = _live_row("DraftKings", observed - timedelta(hours=11))
+
+    gate = engine.fillable_quotes(_live_at(observed), [superseded, fresh], NOW)
+
+    assert gate.quotes == [fresh]
+    assert gate.skipped_reason is None
+
+
+def test_a_live_line_with_no_stamp_is_not_in_the_newest_answer() -> None:
+    # Stored before stamps and not written by the newest answer (#139 backfill).
+    row = _live_row("FanDuel", None)
+
+    assert engine.fillable_quotes(_live_at(NOW - timedelta(minutes=1)), [row], NOW).quotes == []
+
+
+def test_the_newest_answer_is_judged_by_its_stamp_never_by_when_it_was_written() -> None:
+    # Written hours after a newer answer arrived, but stamped with its own older
+    # answer: still superseded. The ingest clock never enters.
+    observed = NOW - timedelta(minutes=1)
+    late = _live_row("DraftKings", observed - timedelta(seconds=5)).model_copy(
+        update={"ingested_at": NOW + timedelta(hours=3)}
+    )
+
+    assert engine.fillable_quotes(_live_at(observed), [late], NOW).quotes == []
+
+
+def test_a_live_event_with_no_recorded_observation_keeps_every_live_line() -> None:
+    # Nothing to compare against: the phase rule alone applies.
+    rows = [_live_row("FanDuel", NOW - timedelta(hours=11)), _live_row("BetMGM", None)]
+
+    assert engine.fillable_quotes(_at(EventStatus.LIVE), rows, NOW).quotes == rows
+
+
+def test_an_upcoming_event_ignores_the_observation_time() -> None:
+    # Pre-game lines are not judged by the newest answer; only live ones are.
+    observed = NOW - timedelta(minutes=1)
+    old = _quote("DraftKings", LinePhase.PRE_GAME).model_copy(
+        update={"observed_at": observed - timedelta(days=3)}
+    )
+    lifecycle = _at(EventStatus.UPCOMING, NOW + timedelta(hours=1)).model_copy(
+        update={"observed_at": observed}
+    )
+
+    assert engine.fillable_quotes(lifecycle, [old], NOW).quotes == [old]
+
+
 def test_an_upcoming_event_fills_on_every_stored_line() -> None:
     quotes = [_quote("DraftKings", LinePhase.PRE_GAME), _quote("FanDuel", None)]
 

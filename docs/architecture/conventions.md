@@ -127,7 +127,10 @@
 - `events.status` is written at ingest from feed presence and nothing else: offered and not started is `upcoming`, offered and started is `live`, started and no longer offered (absent from a sport pull, or a per-event 404) is `ended`. Never infer it from `starts_at` alone. The observed start time is written with it.
 - Every status write carries its observation time (`events.status_observed_at`, when the provider response arrived) and is skipped when the stored one is newer. A skipped write's quotes reach history, never latest. Never write status without it.
 - Every stored quote carries `phase`, stamped at ingest from the event status: `live` when pulled while the event was live, else `pre_game`. Phase is not a clock; `quoted_at` and `ingested_at` keep their meaning across kickoff.
-- `EventStatusEngine` owns these rules, including what a watch may fill on: nothing on an ended event (logged as `watch_evaluation.skipped`, `reason=event_ended`), nothing on an event stored `upcoming` past its start (`reason=event_status_unobserved`), live lines only on a live event, pre-game lines only on an upcoming one.
+- `EventStatusEngine` owns these rules, including what a watch or a recommendation may fill on: nothing on an ended event (logged as `watch_evaluation.skipped`, `reason=event_ended`), nothing on an event stored `upcoming` past its start (`reason=event_status_unobserved`), on a live event only the live lines its newest observed answer wrote, pre-game lines only on an upcoming one.
+- Every quote row carries `observed_at`: the observation time of the provider answer that wrote it, the same value that answer wrote to `events.status_observed_at`. A live line is in the newest answer when its stamp is at or after the event's. A live row with an older stamp, or none, is one a book stopped offering, and it cannot fill (#139). Pre-game lines are not judged this way.
+- Never judge which answer wrote a row by `ingested_at`. It is the storage clock; `status_observed_at` is the provider answer's time, and the two clocks can disagree.
+- `RecommendationService` and both watch paths pass their quotes through `fillable_quotes`. Never match or evaluate on raw `list_quotes`.
 - Status costs no credits. Do not add a `/scores` call for it (#127).
 
 ## Watch window (ADR-017)
@@ -157,7 +160,7 @@
 - Each quote reports both clocks (`quoted_at`, `ingested_at`) and `line_age_known`, so a board can show that one book has not moved in days while the rest are current. Same rule as the browse list: the fallback to ingest time stays a read-time derivation and is never presented as line movement.
 - No pagination, and no status filter. A single event's board is bounded and renders as one screen; the browse list hides ended events, but asking for one board by id is a different question.
 - Each quote carries `phase` (`pre_game` or `live`). A live board can hold a pre-game row a book left behind at kickoff; `phase` is what tells it apart, and only live rows can fill.
-- Known gap, accepted, inherited from the browse list: ingestion never prunes the latest row for a line a book has stopped offering, so a retired row can still be ranked and named `best_sportsbook`. Its `quoted_at` is what exposes it — a best book whose line has not moved in days is the tell. Pruning is its own ticket.
+- Known gap, accepted, inherited from the browse list: ingestion never prunes the latest row for a line a book has stopped offering, so a retired row can still be ranked and named `best_sportsbook` on the board. It cannot fill a watch or a recommendation on a live event (#139). Its `quoted_at` is what exposes it — a best book whose line has not moved in days is the tell. Pruning is its own ticket.
 
 ## Operator filters are resolved once and passed as values (#136)
 

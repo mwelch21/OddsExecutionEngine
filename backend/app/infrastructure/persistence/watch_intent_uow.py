@@ -1,5 +1,5 @@
 import logging
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Any, cast
 from uuid import uuid4
 
@@ -12,7 +12,6 @@ from backend.app.domain.base import DomainModel
 from backend.app.domain.events import WorkflowEvent
 from backend.app.domain.models import (
     EventLifecycle,
-    EventStatus,
     ExpiredReason,
     LinePhase,
     MarketType,
@@ -25,7 +24,10 @@ from backend.app.domain.models import (
 )
 from backend.app.domain.public_events import OpportunityEventContext, PublicEvent
 from backend.app.infrastructure.persistence.database import DatabaseSessionFactory
-from backend.app.infrastructure.persistence.quote_reads import list_latest_quotes
+from backend.app.infrastructure.persistence.quote_reads import (
+    list_latest_quotes,
+    read_event_lifecycle,
+)
 from backend.app.infrastructure.persistence.schema import (
     event_participants_table,
     events_table,
@@ -349,18 +351,7 @@ class SqlAlchemyWatchIntentUnitOfWork:
     def _read_event_lifecycle(
         self, event_external_id: str, *, lock: bool
     ) -> EventLifecycle | None:
-        query = select(events_table.c.status, events_table.c.starts_at).where(
-            events_table.c.external_id == event_external_id
-        )
-        if lock:
-            query = query.with_for_update()
-        row = self._require_session().execute(query).first()
-        if row is None:
-            return None
-        starts_at = row.starts_at
-        if starts_at is not None and starts_at.tzinfo is None:
-            starts_at = starts_at.replace(tzinfo=UTC)
-        return EventLifecycle(status=EventStatus(row.status), starts_at=starts_at)
+        return read_event_lifecycle(self._require_session(), event_external_id, lock=lock)
 
     def get_opportunity_event_context(
         self, opportunity: Opportunity
